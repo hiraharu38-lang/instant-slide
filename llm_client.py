@@ -76,7 +76,7 @@ def build_prompt(
 
 【入力条件】
 - テーマ: {theme}
-- スライド枚数: 厳密に {num_slides} 枚
+- スライド枚数: 厳密に {num_slides} 枚（`slides` 配列の要素数を必ず {num_slides} 個出力すること。1枚だけで終わらせないこと）
 - {taste_line}
 {extra_block}
 【カラーパレット設計ルール (theme_color)】
@@ -186,6 +186,7 @@ def generate_presentation_spec(
                     response_mime_type="application/json",
                     response_schema=PresentationSpec,
                     temperature=0.7,
+                    max_output_tokens=8192,
                 ),
             )
             raw_text = response.text
@@ -193,6 +194,10 @@ def generate_presentation_spec(
                 raise ValueError("Gemini APIから空のレスポンスが返却されました。")
 
             spec = PresentationSpec.model_validate_json(raw_text)
+            if len(spec.slides) < num_slides:
+                raise ValueError(
+                    f"生成されたスライド枚数が指定より不足しています ({len(spec.slides)}/{num_slides}枚)。"
+                )
             logger.info(
                 "スライド構成の生成に成功しました (attempt=%d, model=%s, slides=%d)",
                 attempt,

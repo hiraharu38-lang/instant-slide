@@ -63,11 +63,43 @@ def _inject_custom_css() -> None:
         /* Page background & container width */
         .stApp {
             background: linear-gradient(180deg, #F8FAFC 0%, #F1F5F9 100%);
+            color: #0F172A;
         }
         .block-container {
             max-width: 980px !important;
             padding-top: 2.2rem !important;
             padding-bottom: 3.5rem !important;
+        }
+
+        /* Enforce high-contrast text on light surfaces (prevents dark-mode washout on mobile) */
+        .stApp label,
+        .stApp [data-testid="stWidgetLabel"] p,
+        .stApp [data-testid="stMarkdownContainer"] > p,
+        .stApp [data-testid="stExpander"] summary p {
+            color: #0F172A !important;
+        }
+        .hero-card .hero-title,
+        .hero-card .hero-sub {
+            color: #FFFFFF !important;
+        }
+        .hero-card .hero-sub {
+            color: #E2E8F0 !important;
+        }
+        .stApp [data-testid="stCaptionContainer"] p {
+            color: #475569 !important;
+        }
+        .stApp input,
+        .stApp textarea,
+        .stApp [data-baseweb="select"] > div {
+            background-color: #FFFFFF !important;
+            color: #0F172A !important;
+            -webkit-text-fill-color: #0F172A !important;
+            font-size: 16px !important;
+        }
+        .stApp input::placeholder,
+        .stApp textarea::placeholder {
+            color: #94A3B8 !important;
+            -webkit-text-fill-color: #94A3B8 !important;
         }
 
         /* Hide default Streamlit chrome clutter */
@@ -248,7 +280,17 @@ def _inject_custom_css() -> None:
             border-radius: 999px;
         }
 
-        /* Color swatch card */
+        /* Color swatch grid & card */
+        .swatch-grid {
+            display: grid;
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            gap: 0.75rem;
+        }
+        @media (max-width: 640px) {
+            .swatch-grid {
+                grid-template-columns: repeat(2, minmax(0, 1fr));
+            }
+        }
         .swatch-card {
             background: #FFFFFF;
             border: 1px solid #E2E8F0;
@@ -330,31 +372,52 @@ def _inject_custom_css() -> None:
         /* Mobile responsive adjustments */
         @media (max-width: 640px) {
             .block-container {
-                padding-top: 1.1rem !important;
-                padding-left: 0.9rem !important;
-                padding-right: 0.9rem !important;
+                padding-top: 0.9rem !important;
+                padding-left: 0.85rem !important;
+                padding-right: 0.85rem !important;
                 padding-bottom: 2.5rem !important;
             }
             .hero-card {
-                padding: 1.35rem 1.25rem;
+                padding: 1.25rem 1.15rem;
                 border-radius: 14px;
-                margin-bottom: 1.1rem;
+                margin-bottom: 1rem;
             }
             .hero-title {
-                font-size: 1.42rem;
+                font-size: 1.35rem;
+                line-height: 1.3;
             }
             .hero-sub {
-                font-size: 0.88rem;
+                font-size: 0.90rem;
+                color: #E2E8F0;
+            }
+            .hero-pill {
+                font-size: 0.74rem;
+                padding: 0.22rem 0.58rem;
             }
             div[data-testid="stForm"] {
                 padding: 1.1rem 1rem 1rem 1rem;
                 border-radius: 14px;
             }
             .summary-banner {
-                padding: 0.85rem 1rem;
+                padding: 0.9rem 1rem;
+            }
+            .summary-title {
+                font-size: 1rem;
             }
             .mini-slide-body {
-                padding: 0.75rem 0.85rem;
+                padding: 0.8rem 0.9rem;
+            }
+            .mini-slide-title {
+                font-size: 0.98rem;
+            }
+            .mini-slide-sub {
+                font-size: 0.85rem;
+            }
+            .feature-title {
+                font-size: 0.95rem;
+            }
+            .feature-desc {
+                font-size: 0.86rem;
             }
         }
         </style>
@@ -438,21 +501,18 @@ def _render_color_palette(theme: ThemeColor) -> None:
         ("背景 (Background)", theme.bg_hex),
         ("本文 (Text)", theme.text_hex),
     ]
-    cols = st.columns(4)
-    for col, (label, hex_code) in zip(cols, swatches):
-        with col:
-            safe_label = html.escape(label)
-            safe_hex = html.escape(hex_code)
-            st.markdown(
-                f"""
-                <div class="swatch-card">
-                    <div class="swatch-bar" style="background-color:{safe_hex};"></div>
-                    <div class="swatch-name">{safe_label}</div>
-                    <div class="swatch-hex">{safe_hex}</div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
+    cards_html = []
+    for label, hex_code in swatches:
+        safe_label = html.escape(label)
+        safe_hex = html.escape(hex_code)
+        cards_html.append(
+            f'<div class="swatch-card">'
+            f'<div class="swatch-bar" style="background-color:{safe_hex};"></div>'
+            f'<div class="swatch-name">{safe_label}</div>'
+            f'<div class="swatch-hex">{safe_hex}</div>'
+            f"</div>"
+        )
+    st.markdown(f'<div class="swatch-grid">{"".join(cards_html)}</div>', unsafe_allow_html=True)
 
 
 def _render_mini_slide_card(idx: int, slide: SlideSpec, theme: ThemeColor) -> None:
