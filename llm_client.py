@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import random
 import time
@@ -10,8 +11,9 @@ from typing import Callable, Optional
 from google import genai
 from google.genai import types
 from google.genai.errors import APIError
+from pydantic import BaseModel, Field, create_model
 
-from schemas import PresentationSpec
+from schemas import PresentationSpec, SlideSpec, ThemeColor
 
 logger = logging.getLogger(__name__)
 
@@ -117,6 +119,91 @@ def build_prompt(
 日本語で自然かつ簡潔で分かりやすい内容を作成してください。"""
 
 
+def _build_exact_count_schema(num_slides: int) -> type[BaseModel]:
+    """Build a response schema that forces the model to output exactly `num_slides` slides."""
+    return create_model(
+        "PresentationSpec",
+        theme_color=(ThemeColor, Field(..., description="プレゼン全体のカラーパレット。")),
+        slides=(
+            list[SlideSpec],
+            Field(
+                ...,
+                min_length=num_slides,
+                max_length=num_slides,
+                description=f"生成されたスライドの配列。必ずちょうど {num_slides} 枚出力する。",
+            ),
+        ),
+    )
+
+
+def _build_slides_only_schema(count: int) -> type[BaseModel]:
+    """Build a schema containing only a slides array with exactly `count` items."""
+    return create_model(
+        "AdditionalSlides",
+        slides=(
+            list[SlideSpec],
+            Field(
+                ...,
+                min_length=count,
+                max_length=count,
+                description=f"追加するスライドの配列。必ずちょうど {count} 枚出力する。",
+            ),
+        ),
+    )
+
+
+def _complete_missing_slides(
+    genai_client: genai.Client,
+    model_name: str,
+    base_prompt: str,
+    spec: PresentationSpec,
+    num_slides: int,
+) -> PresentationSpec:
+    """Ask the model for the remaining slides and merge them into the existing spec."""
+    missing = num_slides - len(spec.slides)
+    if missing <= 0:
+        return spec
+
+    existing_titles = "\n".join(
+        f"- Slide {i}: [{s.layout_type}] {s.title}" for i, s in enumerate(spec.slides, start=1)
+    )
+    continuation_prompt = f"""{base_prompt}
+
+【追加生成の指示】
+すでに以下の {len(spec.slides)} 枚が生成済みです。
+{existing_titles}
+
+この続きとなる残りのスライドを、ちょうど {missing} 枚だけ生成してください。
+- `cover` は使わず、`two_column`, `cards`, `content_visual`, `highlight` を組み合わせる。
+- 最後のスライドはまとめ（`highlight` または `cards`）にする。
+- 既存スライドと内容を重複させない。
+- `slides` 配列のみを出力する。"""
+
+    try:
+        response = genai_client.models.generate_content(
+            model=model_name,
+            contents=continuation_prompt,
+            config=types.GenerateContentConfig(
+                response_mime_type="application/json",
+                response_schema=_build_slides_only_schema(missing),
+                temperature=0.7,
+            ),
+        )
+        raw_text = response.text or ""
+        data = json.loads(raw_text)
+        extra_slides = [SlideSpec.model_validate(item) for item in data.get("slides", [])]
+
+        extra_slides = [s for s in extra_slides if s.layout_type != "cover"] or extra_slides
+        merged = list(spec.slides) + list(extra_slides[:missing])
+        logger.info("追加生成で %d 枚を補完しました (合計 %d 枚)。", len(extra_slides[:missing]), len(merged))
+        return PresentationSpec(theme_color=spec.theme_color, slides=merged)
+    except APIError:
+        raise
+    except Exception as exc:
+        logger.warning("不足スライドの追加生成に失敗しました: %s", exc)
+        return spec
+
+
 def _extract_status_code(exc: Exception) -> Optional[int]:
     """Extract HTTP status code from a google-genai APIError or similar exception."""
     code = getattr(exc, "code", None)
@@ -162,6 +249,8 @@ def generate_presentation_spec(
         )
 
     genai_client = client or genai.Client(api_key=api_key)
+    response_schema = _build_exact_count_schema(num_slides)
+    best_partial: Optional[tuple[PresentationSpec, str]] = None
     prompt = build_prompt(
         theme=theme,
         num_slides=num_slides,
@@ -184,9 +273,8 @@ def generate_presentation_spec(
                 contents=prompt,
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json",
-                    response_schema=PresentationSpec,
+                    response_schema=response_schema,
                     temperature=0.7,
-                    max_output_tokens=8192,
                 ),
             )
             raw_text = response.text
@@ -194,7 +282,28 @@ def generate_presentation_spec(
                 raise ValueError("Gemini APIから空のレスポンスが返却されました。")
 
             spec = PresentationSpec.model_validate_json(raw_text)
+
+            # If the model stopped early (e.g. cover only), request the missing slides and merge
             if len(spec.slides) < num_slides:
+                if status_callback:
+                    status_callback(
+                        f"スライドが {len(spec.slides)}/{num_slides} 枚しか生成されなかったため、"
+                        f"残りの {num_slides - len(spec.slides)} 枚を追加生成しています..."
+                    )
+                spec = _complete_missing_slides(
+                    genai_client=genai_client,
+                    model_name=model_name,
+                    base_prompt=prompt,
+                    spec=spec,
+                    num_slides=num_slides,
+                )
+
+            if len(spec.slides) > num_slides:
+                spec = PresentationSpec(theme_color=spec.theme_color, slides=spec.slides[:num_slides])
+
+            if len(spec.slides) < num_slides:
+                if best_partial is None or len(spec.slides) > len(best_partial[0].slides):
+                    best_partial = (spec, model_name)
                 raise ValueError(
                     f"生成されたスライド枚数が指定より不足しています ({len(spec.slides)}/{num_slides}枚)。"
                 )
@@ -276,6 +385,14 @@ def generate_presentation_spec(
             if status_callback:
                 status_callback(wait_msg)
             sleep_fn(delay)
+
+    if best_partial is not None and len(best_partial[0].slides) > 1:
+        logger.warning(
+            "指定枚数に届きませんでしたが、最も多く生成できた結果 (%d/%d枚) を返却します。",
+            len(best_partial[0].slides),
+            num_slides,
+        )
+        return best_partial
 
     raise RetryExhaustedError(
         f"最大リトライ回数 ({MAX_ATTEMPTS}回) に達したため生成を中断しました。最後のエラー: {last_error}"
